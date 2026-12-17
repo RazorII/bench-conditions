@@ -90,6 +90,8 @@ The built-in reader, `bench_conditions.py macmon`, runs `macmon pipe` for 3 seco
 - `fan_max_rpm`: the fastest fan in any sample, left out on a Mac without fans.
 - `system_w`: the mean of macmon's `sys_power`, left out when that reads 0.
 
+Readers don't all read the same sensors, so compare temperatures only between runs whose `sensors.source` is the same. Checked beside a second reader on two Macs, macmon's temperature was within about a degree of that reader's die sensors at idle, but up to 24 °C above their hottest under load, because it follows the CPU cores' own sensors. Its power and fan readings agreed within a few percent.
+
 The ambient reader (`--ambient`) prints a JSON object with any of `room`, `temp_c`, `humidity_pct` and the reading's `time`, or `{}` when it has no current reading. It is read once at the start of the run and once at the end.
 
 ## The block
