@@ -396,6 +396,55 @@ class DetachedServer(unittest.TestCase):
         self.assertEqual(b.check(r.result()), [])
 
 
+class NoProcessList(unittest.TestCase):
+    """In a sandbox /bin/ps (setuid) can't start, so the process list is empty: that must never read as clean."""
+
+    def setUp(self):
+        self.real_out = real = b._out
+        b._out = lambda argv, timeout=20: "" if argv[:1] == ["/bin/ps"] else real(argv, timeout)
+
+    def tearDown(self):
+        b._out = self.real_out
+
+    def test_a_sample_says_the_list_was_unread(self):
+        r = b.Recorder(interval=0.02)
+        self.assertIs(r._sample_os()["processes_read"], False)
+
+    def test_the_run_is_not_clean_and_says_why(self):
+        r = b.Recorder(interval=0.02, sample=sampler(processes_read=False))
+        r.gate = {"rule": "test", "met": True, "waited_s": 0, "why_not": []}
+        with r:
+            time.sleep(0.1)
+        block = r.result()
+        self.assertFalse(block["clean"])
+        self.assertEqual(block["run"]["others"]["unread_samples"], block["run"]["samples"])
+        self.assertTrue(any(x.startswith("the process list couldn't be read") for x in block["not_clean"]))
+        self.assertEqual(b.check(block), [])
+
+    def test_a_readable_list_counts_no_unread_samples(self):
+        r = b.Recorder(interval=0.02, sample=sampler(processes_read=True))
+        with r:
+            time.sleep(0.1)
+        self.assertEqual(r.result()["run"]["others"]["unread_samples"], 0)
+
+    def test_the_gate_does_not_open(self):
+        self.assertIn("process list unreadable",
+                      b.Recorder._cool([dict(QUIET, processes_read=False)] * 3, []))
+        self.assertNotIn("process list unreadable", b.Recorder._cool([dict(QUIET, processes_read=True)] * 3, []))
+
+    def test_probe_and_the_commands_refuse(self):
+        self.assertTrue(any(w.startswith("processes: ") for w in b.Recorder().probe()))
+        self.assertEqual(b.Recorder(sample=sampler()).probe(), [])  # an injected sampler reads no list
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as d, redirect_stderr(err):
+            self.assertEqual(b.main(["wrap", "--out", os.path.join(d, "c.json"), "--idle", "0", "--", "true"]), 2)
+            self.assertFalse(os.path.exists(os.path.join(d, "c.json")))
+            self.assertEqual(b.main(["gate", "--wait", "0"]), 2)
+            self.assertEqual(b.main(["background", "--window", "0"]), 2)
+        self.assertIn("/bin/ps listed no processes", err.getvalue())
+        self.assertNotIn("fix the reader command", err.getvalue())
+
+
 class OnThisMac(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin", "macOS readers")
     def test_machine_and_setup_have_the_essentials(self):
