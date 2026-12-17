@@ -1,0 +1,50 @@
+name: test
+
+# The tests on macOS, the platform bench_conditions.py reads. They need nothing outside the standard library and
+# read no sensor: every sample, reader and ps listing is a fake one.
+#
+# oldest   on /usr/bin/python3, the Python macOS ships (the oldest the script supports)
+# newest   on the newest Python 3 setup-python offers
+#
+# Actions are pinned to commit SHAs with their tag in a comment, and the token is read-only.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  oldest:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tests
+        run: |
+          /usr/bin/python3 --version
+          /usr/bin/python3 -m unittest discover -s tests -v
+
+  newest:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.x"
+      - name: Tests
+        run: |
+          python --version
+          python -m unittest discover -s tests -v
