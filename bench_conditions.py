@@ -42,7 +42,7 @@ maximum, and its rule says which. The ambient command prints a JSON object with 
 optionally the reading's time; {} when it has no current reading.
 
 A run is clean when it started cool and idle (GATE), on mains power, outside Low Power Mode, above scheduling
-priority 20, with no other account using the Mac, no other process using real CPU for long and none of Apple's heavy
+priority 20, with no other account logged in, no other process using real CPU for long and none of Apple's heavy
 background jobs (BACKGROUND) running. Timed, energy and memory
 figures are published only from clean runs.
 
@@ -67,6 +67,7 @@ import math
 import os
 import platform
 import plistlib
+import pwd
 import re
 import shlex
 import shutil
@@ -75,7 +76,7 @@ import sys
 import threading
 import time
 
-VERSION = "0.1.1"
+VERSION = "0.1.3"
 SCHEMA = 1
 GATE = {"die_max_c": 45.0, "fan_max_rpm": 1500.0, "pressure": 0, "cpu_pct": 8.0, "window_s": 180}
 
@@ -131,7 +132,7 @@ BUSY_CPU = 20.0        # another process at or above this share of one core coun
 NOT_RECORDED = "not recorded"
 
 
-# --- small readers ------------------------------------------------------------------------------------------
+# --- small readers ---
 
 def _out(argv: list[str], timeout: float = 20) -> str:
     try:
@@ -319,7 +320,7 @@ def parse_sensors(text: str) -> dict:
     return out
 
 
-# --- the macmon reader --------------------------------------------------------------------------------------
+# --- the macmon reader ---
 # macmon (https://github.com/vladkens/macmon, MIT) reads the Mac's temperature sensors, fans and power without root
 # and prints JSON. It gives averages of the CPU's and the GPU's sensors, not the hottest single sensor, so its
 # temperature goes into die_avg_c and the gate says it checked the average.
@@ -378,7 +379,7 @@ def _builtin_macmon(cmd: str | None) -> bool:
                for i, a in enumerate(argv))
 
 
-# --- the machine and its setup ------------------------------------------------------------------------------
+# --- the machine and its setup ---
 
 def machine(path: str = ".") -> dict:
     cores = {}
@@ -417,19 +418,18 @@ def priority(pid: int | None = None) -> int | None:
     return int(p) if p.isdigit() else None
 
 
-FIRST_PERSON_UID = 500  # macOS numbers people's accounts from 501; its own service accounts sit below 500 or at -2
-
-
-def other_accounts(me: int | None = None) -> int | None:
-    """How many people's accounts other than this one have a process running. Another account still logged in (a
-    second login on the Mac, or over SSH) holds memory and can run short bursts the busy-process check misses. A
-    count, never a name. Under sudo the account that ran sudo is this one. None when ps gives nothing."""
+def other_accounts(me: str | None = None) -> int | None:
+    """How many other accounts are logged in, at the Mac or in a terminal, as ``who`` lists them. Another logged-in
+    account holds memory and can run short bursts the busy-process check misses. An account that isn't logged in
+    doesn't count, although macOS keeps a few background processes running for every account. A count, never a
+    name. Under sudo the account that ran sudo is this one. None when who can't be run."""
     if me is None:
-        me = os.getuid()
-        if me == 0 and os.environ.get("SUDO_UID", "").isdigit():
-            me = int(os.environ["SUDO_UID"])
-    uids = {int(x) for x in _out(["/bin/ps", "-A", "-o", "uid="]).split() if x.lstrip("-").isdigit()}
-    return len({u for u in uids if u >= FIRST_PERSON_UID and u != me}) if uids else None
+        me = (os.environ.get("SUDO_USER") if os.getuid() == 0 and os.environ.get("SUDO_USER")
+              else pwd.getpwuid(os.getuid()).pw_name)
+    out, err = _run("/usr/bin/who", timeout=20)
+    if err:
+        return None
+    return len({line.split()[0] for line in out.splitlines() if line.strip()} - {me})
 
 
 def setup() -> dict:
@@ -455,7 +455,7 @@ def setup() -> dict:
             "uptime_h": round((time.time() - int(boot.group(1))) / 3600, 1) if boot else None}
 
 
-# --- statistics ---------------------------------------------------------------------------------------------
+# --- statistics ---
 
 def stats(xs, digits: int = 1):
     xs = sorted(x for x in xs if x is not None)
@@ -470,7 +470,7 @@ def _mean(xs):
     return sum(xs) / len(xs) if xs else None
 
 
-# --- the recorder -------------------------------------------------------------------------------------------
+# --- the recorder ---
 
 class Recorder:
     def __init__(self, interval: float = 2.0, sensors: str | None = None, sensors_label: str | None = None,
@@ -714,8 +714,8 @@ class Recorder:
             not_clean.append("ran at scheduling priority %d, where macOS keeps multi-threaded work on the smaller "
                              "cores (a launchd job with no ProcessType runs at 20)" % su["priority"])
         if su.get("other_accounts"):
-            not_clean.append("%d other account%s had processes running" % (su["other_accounts"],
-                                                                         "" if su["other_accounts"] == 1 else "s"))
+            not_clean.append("%d other account%s logged in" % (su["other_accounts"],
+                                                             " was" if su["other_accounts"] == 1 else "s were"))
         if (run["others"]["busy_share"] or 0) > 0.1:
             not_clean.append("other processes busy in %d %% of samples" % round(100 * run["others"]["busy_share"]))
         for fam, v in run["background"].items():
@@ -738,7 +738,7 @@ class Recorder:
         return block
 
 
-# --- checking -----------------------------------------------------------------------------------------------
+# --- checking ---
 
 REQUIRED = {"schema": int, "machine": dict, "setup": dict, "start": dict, "run": dict, "sensors": dict,
             "clean": bool, "not_clean": list}
@@ -851,7 +851,7 @@ def check(block, public: bool = False) -> list[str]:
     return errs + (private_fields(block) if public else [])
 
 
-# --- the page -----------------------------------------------------------------------------------------------
+# --- the page ---
 
 def _stat(value, unit: str) -> str:
     if not isinstance(value, dict) or value.get("avg") is None:
@@ -913,7 +913,7 @@ def table(block: dict, tool: str, per: tuple | None = None) -> str:
     return "\n".join(rows)
 
 
-# --- command line -------------------------------------------------------------------------------------------
+# --- command line ---
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="bench_conditions.py", description="Record the conditions a benchmark ran under.")

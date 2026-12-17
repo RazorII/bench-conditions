@@ -127,12 +127,12 @@ class RecorderRuns(unittest.TestCase):
             b.setup = real
 
     def test_another_account_is_not_clean(self):
-        for n, words in ((1, "1 other account had processes running"), (2, "2 other accounts had processes running")):
+        for n, words in ((1, "1 other account was logged in"), (2, "2 other accounts were logged in")):
             block = self.result_with_setup(other_accounts=n)
             self.assertEqual(b.check(block), [])
             self.assertFalse(block["clean"])
             self.assertIn(words, block["not_clean"])
-        for n in (0, None):                       # none, or ps gave nothing: no reason from this check
+        for n in (0, None):                       # none, or who couldn't be run: no reason from this check
             block = self.result_with_setup(other_accounts=n)
             self.assertFalse(any("other account" in x for x in block["not_clean"]), block["not_clean"])
 
@@ -525,41 +525,47 @@ class Macmon(unittest.TestCase):
         self.assertEqual(block["run"]["fan_rpm"]["max"], 1200.0)
 
 
+# who's output as macOS prints it: two accounts logged in at the Mac (fast user switching), one also in Terminal.
+WHO = ("alice            console      Jan  1 09:00 \n"
+       "bench            console      Jan  1 09:30 \n"
+       "bench            ttys000      Jan  1 09:30 \n")
+
+
 class OtherAccounts(unittest.TestCase):
-    """Another account still logged in counts against a clean run: a count from ps, never a name."""
+    """Another account logged in counts against a clean run: a count from who, never a name. Accounts that aren't
+    logged in don't count, although macOS keeps a few of their background processes running."""
 
     def setUp(self):
-        self.real_out, self.real_getuid = b._out, b.os.getuid
-        self.real_sudo = os.environ.pop("SUDO_UID", None)
-        self.ps = " 0\n 88\n -2\n 501\n 501\n 502\n 503\n 503\n"
-        b._out = lambda argv, timeout=20: self.ps if argv == ["/bin/ps", "-A", "-o", "uid="] else ""
+        self.real_run, self.real_getuid = b._run, b.os.getuid
+        self.real_sudo = os.environ.pop("SUDO_USER", None)
+        self.who, self.err = WHO, None
+        b._run = lambda cmd, timeout=60: (self.who, self.err) if cmd == "/usr/bin/who" else ("", "unexpected")
 
     def tearDown(self):
-        b._out, b.os.getuid = self.real_out, self.real_getuid
-        os.environ.pop("SUDO_UID", None)
+        b._run, b.os.getuid = self.real_run, self.real_getuid
+        os.environ.pop("SUDO_USER", None)
         if self.real_sudo is not None:
-            os.environ["SUDO_UID"] = self.real_sudo
+            os.environ["SUDO_USER"] = self.real_sudo
 
-    def test_people_other_than_this_one_are_counted(self):
-        self.assertEqual(b.other_accounts(me=501), 2)     # 502 and 503; root, a service account and nobody aren't
-        self.assertEqual(b.other_accounts(me=502), 2)
-
-    def test_this_account_is_the_one_running_it(self):
-        b.os.getuid = lambda: 502
-        self.assertEqual(b.other_accounts(), 2)
+    def test_other_logged_in_accounts_are_counted(self):
+        self.assertEqual(b.other_accounts(me="bench"), 1)
+        self.assertEqual(b.other_accounts(me="alice"), 1)
+        self.assertEqual(b.other_accounts(me="carol"), 2)
 
     def test_under_sudo_the_account_that_ran_sudo_is_this_one(self):
         b.os.getuid = lambda: 0
-        os.environ["SUDO_UID"] = "501"
-        self.assertEqual(b.other_accounts(), 2)
+        os.environ["SUDO_USER"] = "bench"
+        self.assertEqual(b.other_accounts(), 1)
 
-    def test_alone(self):
-        self.ps = " 0\n 88\n 501\n"
-        self.assertEqual(b.other_accounts(me=501), 0)
+    def test_alone_or_nobody_logged_in(self):
+        self.who = "bench            console      Jan  1 09:30 \n"
+        self.assertEqual(b.other_accounts(me="bench"), 0)
+        self.who = ""
+        self.assertEqual(b.other_accounts(me="bench"), 0)
 
-    def test_no_ps_output_is_none(self):
-        self.ps = ""
-        self.assertIsNone(b.other_accounts(me=501))
+    def test_who_failing_is_none(self):
+        self.who, self.err = "", "'/usr/bin/who' exited 1: "
+        self.assertIsNone(b.other_accounts(me="bench"))
 
 
 class Publishing(unittest.TestCase):
@@ -621,6 +627,13 @@ class Publishing(unittest.TestCase):
                 text = f.read()
             self.assertNotIn(USERS, text, path)
             self.assertNotIn(LINUX_HOME, text, path)
+
+    def test_no_long_run_of_one_character(self):
+        # A run of 24 or more dashes is valid URL-safe base64, so a secret scanner decodes it and reports a binary
+        # blob it can't read. Section dividers stay short.
+        import re
+        with open(b.__file__, encoding="utf-8") as f:
+            self.assertIsNone(re.search(r"([A-Za-z0-9+/_=-])\1{23,}", f.read()))
 
     def test_command_line_reduces_a_run_file(self):
         with tempfile.TemporaryDirectory() as d:

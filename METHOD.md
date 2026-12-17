@@ -1,6 +1,6 @@
 # Method
 
-What `bench_conditions.py` checks, how to set a Mac up for a run, and what each field in a `conditions` block means. The numbers here are the ones in the code (`GATE`, `BUSY_CPU`, `BACKGROUND_CPU`, `LOW_PRIORITY`); this page describes version 0.1.1.
+What `bench_conditions.py` checks, how to set a Mac up for a run, and what each field in a `conditions` block means. The numbers here are the ones in the code (`GATE`, `BUSY_CPU`, `BACKGROUND_CPU`, `LOW_PRIORITY`); this page describes version 0.1.3.
 
 ## A clean run
 
@@ -10,7 +10,7 @@ A run is clean when all of these hold:
 2. The Mac was on mains power.
 3. Low Power Mode was off.
 4. The run had a scheduling priority above 20. A job launchd starts without a `ProcessType` runs at 20, and there macOS keeps multi-threaded work on the smaller cores, so a parallel workload runs slower than it does from Terminal (priority 31).
-5. No other account had processes running when the run ended.
+5. No other account was logged in when the run ended, at the Mac or in a terminal.
 6. No other process was busy, at 20 % of one core or more, in more than 10 % of the samples.
 7. None of Apple's heavy background jobs (below) averaged 10 % of a core or more over the run.
 
@@ -44,7 +44,7 @@ These run for minutes to hours, above all after a macOS update or a large import
 ## Before a run
 
 1. Connect the Mac to power and turn Low Power Mode off.
-2. Log out of every other account on the Mac. If `setup.other_accounts` still counts one afterwards, restart the Mac.
+2. Log out of every other account on the Mac, including terminal and SSH logins.
 3. Quit the apps you don't need for the run.
 4. If Time Machine is backing up, stop it with `tmutil stopbackup`, and start it again after the run with `tmutil startbackup --auto`. A backup can still start during the run; if it uses 20 % of a core or more, it shows up as a busy process.
 5. Start the run from Terminal, not as a launchd job (rule 4 above).
@@ -62,7 +62,7 @@ Everything except the sensor reader comes from macOS itself, without root. The r
 | Thermal pressure | `notifyutil -g com.apple.system.thermalpressurelevel` |
 | Memory, swap, memory pressure | `vm_stat`, `sysctl vm.swapusage`, `sysctl kern.memorystatus_vm_pressure_level` |
 | Other processes, background jobs, peak memory | `ps -A` |
-| Other accounts | `ps -A`: accounts numbered from 500 up, other than the one running the recorder (under `sudo`, the account that ran `sudo`) |
+| Other accounts | `who`: the accounts logged in, other than the one running the recorder (under `sudo`, the account that ran `sudo`). macOS keeps a few background processes running for every account, logged in or not, so a count of accounts with processes would be wrong. |
 | Power, battery, Low Power Mode, Energy Mode | `pmset -g batt`, `pmset -g` |
 | Lid | `ioreg`: `AppleClamshellState` |
 | Scheduling priority | `ps -o pri=` |
