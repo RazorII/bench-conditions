@@ -39,6 +39,8 @@ if not block["clean"]:
     print("not clean:", "; ".join(block["not_clean"]))
 ```
 
+If your tool starts a server detached, in its own session, that server isn't a child of your process, so the recorder would count it as another busy process and leave its memory out. Pass `also`, a function with no arguments that returns the server's process IDs: `Recorder(..., also=lambda: server_pids())`. It is called on every sample, so a server that starts or restarts during the run is followed, and each process it names counts as your tool's, together with everything that process starts. The block then says how many were found (`run.memory.extra_roots`).
+
 ## Check and publish
 
 The block keeps everything it read, for the person who ran it. Before it goes into a run file you publish, reduce it:

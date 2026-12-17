@@ -329,6 +329,73 @@ class CommandLine(unittest.TestCase):
             b.main(["wrap", "--out", "x.json", "--work", "pages=ten", "--", "true"])
 
 
+# The tool (pid 500) and its child, and the server it started detached (600, adopted by launchd) with its worker.
+TOOL_PS = [(500, 400, 100 * 1024, 1.0, "tool"), (501, 500, 50 * 1024, 0.0, "tool-helper"),
+           (600, 1, 2 * 1024 * 1024, 140.0, "server"), (601, 600, 1024 * 1024, 60.0, "worker"),
+           (700, 1, 10 * 1024, 35.0, "someapp")]
+
+
+class DetachedServer(unittest.TestCase):
+    """A server the tool starts in its own session is nobody's child; also= counts it as the tool's."""
+
+    def test_processes_without_also_misses_the_server(self):
+        rss, busy = b.processes(500, TOOL_PS)
+        self.assertEqual(rss, 0.15)
+        self.assertEqual([n for _, n in busy], ["server", "worker", "someapp"])
+
+    def test_processes_with_also_counts_its_tree(self):
+        rss, busy = b.processes(500, TOOL_PS, also=(600,))
+        self.assertEqual(rss, 3.15)
+        self.assertEqual([n for _, n in busy], ["someapp"])
+
+    def sample_with(self, also):
+        r = b.Recorder(interval=0.02, root=500, also=also)
+        saved = {k: getattr(b, k) for k in ("_ps_rows", "gpu_pct", "memory", "thermal_pressure")}
+        b._ps_rows = lambda: list(TOOL_PS)
+        b.gpu_pct = lambda: 0.0
+        b.memory = lambda: {"free_gb": 9.0, "swap_used_gb": 1.0, "pressure": 1}
+        b.thermal_pressure = lambda: 0
+        try:
+            return r, r._sample_os()
+        finally:
+            for k, v in saved.items():
+                setattr(b, k, v)
+
+    def test_sample_counts_the_server_and_follows_restarts(self):
+        _, s = self.sample_with(lambda: [600, 999])  # 999 isn't running: not counted
+        self.assertEqual((s["tool_rss_gb"], s["extra_roots"], s["busy"]), (3.15, 1, ["someapp 35%"]))
+
+    def test_a_failing_function_is_counted_not_fatal(self):
+        def broken():
+            raise OSError("ps went away")
+        _, s = self.sample_with(broken)
+        self.assertIsNone(s["extra_roots"])
+        self.assertEqual(s["tool_rss_gb"], 0.15)
+
+    def test_no_also_leaves_the_block_as_before(self):
+        _, s = self.sample_with(None)
+        self.assertNotIn("extra_roots", s)
+        r = b.Recorder(interval=0.02, sample=sampler())
+        with r:
+            time.sleep(0.1)
+        self.assertNotIn("extra_roots", r.result()["run"]["memory"])
+
+    def test_block_says_how_many_were_counted(self):
+        n = iter([1, 2, None, 2, 1] + [1] * 100)
+        r = b.Recorder(interval=0.02, also=lambda: [600],
+                       sample=lambda: dict(QUIET, t=time.time(), extra_roots=next(n)))
+        r.baseline(0.05)
+        with r:
+            time.sleep(0.15)
+        mem = r.result()["run"]["memory"]
+        self.assertGreaterEqual(mem["extra_roots"], 1)
+        self.assertIn("extra_roots_failed", mem)
+        both = r._summary([dict(QUIET, t=0, extra_roots=1), dict(QUIET, t=1, extra_roots=None),
+                           dict(QUIET, t=2, extra_roots=2)], [], 2)["memory"]
+        self.assertEqual((both["extra_roots"], both["extra_roots_failed"]), (2, 1))
+        self.assertEqual(b.check(r.result()), [])
+
+
 class OnThisMac(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin", "macOS readers")
     def test_machine_and_setup_have_the_essentials(self):

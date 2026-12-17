@@ -27,6 +27,8 @@ it can and says what it couldn't.
 In Python:
 
     rec = Recorder(interval=2, sensors=CMD, sensors_label=TEXT, ambient=CMD)
+                                             # also=FUNC: pids of the tool's own processes that aren't children of
+                                             # this one (a server it starts detached), read on every sample
     rec.wait_until_cool(max_wait=5400)      # optional; its last window becomes the idle baseline
     rec.baseline(180)                        # or take the idle baseline without the gate
     with rec:                                # samples in threads while the run goes
@@ -76,7 +78,7 @@ import sys
 import threading
 import time
 
-VERSION = "0.1.3"
+VERSION = "0.1.4"
 SCHEMA = 1
 GATE = {"die_max_c": 45.0, "fan_max_rpm": 1500.0, "pressure": 0, "cpu_pct": 8.0, "window_s": 180}
 
@@ -282,13 +284,15 @@ def background_running(samples: list) -> list[str]:
             for fam, v in background_means(samples).items() if v["avg_pct"] >= BACKGROUND_CPU]
 
 
-def processes(root: int, rows: list | None = None):
-    """(peak-resident GB of root's process tree, [(cpu %, name)] of every other process at BUSY_CPU or above)."""
+def processes(root: int, rows: list | None = None, also=()):
+    """(resident GB of the tool's processes, [(cpu %, name)] of every other process at BUSY_CPU or above). The
+    tool's processes are root's process tree and the tree of each pid in also: a server the tool starts detached
+    (in a new session, so launchd adopts it) is nobody's child, and also names it."""
     rows = _ps_rows() if rows is None else rows
     kids: dict[int, list[int]] = {}
     for pid, ppid, *_ in rows:
         kids.setdefault(ppid, []).append(pid)
-    tree, todo = set(), [root]
+    tree, todo = set(), [root, *also]
     while todo:
         p = todo.pop()
         if p not in tree:
@@ -475,13 +479,16 @@ def _mean(xs):
 class Recorder:
     def __init__(self, interval: float = 2.0, sensors: str | None = None, sensors_label: str | None = None,
                  ambient: str | None = None, root: int | None = None, series: str | None = None,
-                 sample=None, read_sensors=None, read_ambient=None, clock=time.time):
+                 sample=None, read_sensors=None, read_ambient=None, clock=time.time, also=None):
         self.interval = interval
         self.sensors = sensors if sensors is not None else os.environ.get("BENCH_CONDITIONS_SENSORS") or None
         self.sensors_label = sensors_label or (MACMON_LABEL if _builtin_macmon(self.sensors) else
                                                "the command " + repr(self.sensors) if self.sensors else NOT_RECORDED)
         self.ambient_cmd = ambient
         self.root = root or os.getpid()
+        # A function with no arguments that returns the pids of the tool's own processes outside root's tree (a
+        # detached server); called on every OS sample, so a server that starts or restarts mid-run is followed.
+        self.also = also
         self.series = series
         self.clock = clock
         self._cpu = _CpuTicks()
@@ -501,15 +508,28 @@ class Recorder:
         self.last_failure = {}
 
     # one reading of each kind
+    def _also(self, rows: list):
+        """(the pids also gives that are running, how many) or ((), None) when the function failed."""
+        try:
+            pids = {int(p) for p in (self.also() or ())}
+        except Exception:  # the caller's function: a failure is counted, never fatal to the run
+            return (), None
+        running = pids & {r[0] for r in rows}
+        return tuple(running), len(running)
+
     def _sample_os(self) -> dict:
         rows = _ps_rows()
-        rss, busy = processes(self.root, rows)
+        extra, counted = self._also(rows) if self.also else ((), None)
+        rss, busy = processes(self.root, rows, extra)
         mem = memory()
-        return {"t": self.clock(), "cpu_pct": self._cpu.pct(), "gpu_pct": gpu_pct(), "load1": os.getloadavg()[0],
-                "load5": os.getloadavg()[1], "pressure": thermal_pressure(), "tool_rss_gb": rss,
-                "free_gb": mem["free_gb"], "swap_used_gb": mem["swap_used_gb"], "mem_pressure": mem["pressure"],
-                "others_max_cpu": busy[0][0] if busy else 0.0, "busy": [f"{n} {c:.0f}%" for c, n in busy],
-                "background": background(rows)}
+        out = {"t": self.clock(), "cpu_pct": self._cpu.pct(), "gpu_pct": gpu_pct(), "load1": os.getloadavg()[0],
+               "load5": os.getloadavg()[1], "pressure": thermal_pressure(), "tool_rss_gb": rss,
+               "free_gb": mem["free_gb"], "swap_used_gb": mem["swap_used_gb"], "mem_pressure": mem["pressure"],
+               "others_max_cpu": busy[0][0] if busy else 0.0, "busy": [f"{n} {c:.0f}%" for c, n in busy],
+               "background": background(rows)}
+        if self.also:
+            out["extra_roots"] = counted
+        return out
 
     def _fail(self, kind: str, why: str) -> dict:
         self.failures[kind] += 1
@@ -674,6 +694,12 @@ class Recorder:
                          "swap_used_gb": swaps[-1] if swaps else None,
                          "swap_growth_gb": round(max(swaps) - swaps[0], 2) if swaps else None,
                          "pressure_max": {1: "normal", 2: "warning", 4: "critical"}.get(max(mp), max(mp)) if mp else None}
+        if self.also:
+            # The most of the tool's extra processes running in one sample, and the samples in which the function
+            # that names them failed (there the tool's figures miss them, and its CPU may count as another's).
+            roots = [s["extra_roots"] for s in os_s if "extra_roots" in s]
+            out["memory"]["extra_roots"] = max((n for n in roots if n is not None), default=0)
+            out["memory"]["extra_roots_failed"] = sum(1 for n in roots if n is None)
         busy = [b for s in os_s for b in s.get("busy", [])]
         names = sorted({b.rsplit(" ", 1)[0] for b in busy})
         out["others"] = {"max_cpu_pct": max((s.get("others_max_cpu") or 0 for s in os_s), default=0.0),

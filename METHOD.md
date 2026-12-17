@@ -1,6 +1,6 @@
 # Method
 
-What `bench_conditions.py` checks, how to set a Mac up for a run, and what each field in a `conditions` block means. The numbers here are the ones in the code (`GATE`, `BUSY_CPU`, `BACKGROUND_CPU`, `LOW_PRIORITY`); this page describes version 0.1.3.
+What `bench_conditions.py` checks, how to set a Mac up for a run, and what each field in a `conditions` block means. The numbers here are the ones in the code (`GATE`, `BUSY_CPU`, `BACKGROUND_CPU`, `LOW_PRIORITY`); this page describes version 0.1.4.
 
 ## A clean run
 
@@ -121,7 +121,7 @@ The ambient reader (`--ambient`) prints a JSON object with any of `room`, `temp_
 | `cpu_pct`, `gpu_pct`, `load` | use of the whole Mac and the 1-minute load average |
 | `die_max_c`, `die_avg_c`, `ssd_max_c`, `fan_rpm`, `system_w` | the sensor reader's readings |
 | `thermal_pressure` | the highest level, and the seconds spent above nominal |
-| `memory` | the peak resident memory of the recorder's process tree (`tool_peak_rss_gb`: with `wrap`, your command and everything it starts), the least free memory, swap used at the end and how much it grew, and the highest memory pressure |
+| `memory` | the peak resident memory of the recorder's process tree (`tool_peak_rss_gb`: with `wrap`, your command and everything it starts; in Python, also every process `also` names and what each one starts), the least free memory, swap used at the end and how much it grew, and the highest memory pressure. With `also`: the most of the processes it named running in one sample (`extra_roots`), and the samples in which the function failed (`extra_roots_failed`), where the tool's figures miss them |
 | `others` | the busiest other process's CPU (`max_cpu_pct`), the share of samples with a busy process (`busy_share`), and the busy processes' names (`busy`) |
 | `background` | for each of Apple's heavy background jobs seen: its average share of one core, and its busiest process |
 | `energy` | `run` only: the energy the Mac used during the run (`total_wh`), the part above the idle baseline (`over_idle_wh`), and both per unit of work (`per`); "not recorded" without a power reading |
