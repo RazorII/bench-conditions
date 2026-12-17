@@ -73,8 +73,15 @@ class RecorderRuns(unittest.TestCase):
         r._read_sensors = sensors(system_w=36.0, die_max_c=70.0)
         with r:
             time.sleep(0.3)
-        block = r.result(work={"audio_hour": 0.5})
+        real = b.setup                            # a clean setup, whatever the machine running the tests is like
+        b.setup = lambda: {**real(), "power": "AC", "low_power_mode": False, "energy_mode": "automatic",
+                           "priority": 31, "other_accounts": 0}
+        try:
+            block = r.result(work={"audio_hour": 0.5})
+        finally:
+            b.setup = real
         self.assertEqual(b.check(block), [])
+        self.assertTrue(block["clean"], block["not_clean"])
         self.assertTrue(block["start"]["gate"]["met"])
         self.assertEqual(block["sensors"]["source"], "test sensors")
         self.assertEqual(block["ambient"]["start"]["room"], "Room A")
@@ -85,9 +92,6 @@ class RecorderRuns(unittest.TestCase):
         self.assertAlmostEqual(e["total_wh"], 36.0 * dur / 3600, places=3)
         self.assertAlmostEqual(e["over_idle_wh"], (36.0 - idle_w) * dur / 3600, places=3)
         self.assertAlmostEqual(e["per"]["audio_hour"]["total_wh"], e["total_wh"] / 0.5, places=3)
-        su = block["setup"]
-        if su["power"] == "AC" and not su["low_power_mode"] and not su["other_accounts"]:
-            self.assertTrue(block["clean"], block["not_clean"])
 
     def test_hot_start_is_not_clean(self):
         r = self.rec(read_sensors=sensors(die_max_c=60.0))
