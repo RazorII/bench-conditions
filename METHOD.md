@@ -1,13 +1,13 @@
 # Method
 
-What `bench_conditions.py` checks, how to set a Mac up for a run, and what each field in a `conditions` block means. The numbers here are the ones in the code (`GATE`, `BUSY_CPU`, `BACKGROUND_CPU`, `LOW_PRIORITY`); this page describes version 0.1.5.
+What `bench_conditions.py` checks, how to set a Mac up for a run, and what each field in a `conditions` block means. The numbers here are the ones in the code (`GATE`, `BUSY_CPU`, `BACKGROUND_CPU`, `LOW_PRIORITY`); this page describes version 0.1.6.
 
 ## A clean run
 
 A run is clean when all of these hold:
 
 1. It started cool and idle: the check below passed before the run (`start.gate.met`).
-2. The Mac was on mains power.
+2. The Mac was on mains power throughout: at the end, and in every sample during the run. A charger pulled for a few minutes in the middle counts; a tool that pauses on battery and carries on afterwards would otherwise hide it.
 3. Low Power Mode was off.
 4. The run had a scheduling priority above 20. A job launchd starts without a `ProcessType` runs at 20, and there macOS keeps multi-threaded work on the smaller cores, so a parallel workload runs slower than it does from Terminal (priority 31).
 5. No other account was logged in when the run ended, at the Mac or in a terminal.
@@ -28,6 +28,7 @@ Before the run, the recorder watches the Mac in windows of 180 seconds until one
 - The 1- and 5-minute load averages stay under the number of CPU cores divided by 4.5, or under 2.5 when that is higher (4.0 on an 18-core Mac). macOS counts threads waiting on the disk in the load average, so a fixed limit is too low for a Mac with many cores.
 - Each of Apple's heavy background jobs uses less than 10 % of one core, on average over the window.
 - The process list can be read in every sample.
+- The Mac is on mains power in every sample.
 
 It waits up to the time you give it (`--gate` or `max_wait`, in seconds). The last window becomes the idle baseline, whether it passed or not, and the block records the rule as applied, whether it passed, how long it waited and what kept it from passing (`start.gate`).
 
@@ -127,6 +128,7 @@ The ambient reader (`--ambient`) prints a JSON object with any of `room`, `temp_
 | `memory` | the peak resident memory of the recorder's process tree (`tool_peak_rss_gb`: with `wrap`, your command and everything it starts; in Python, also every process `also` names and what each one starts), the least free memory, swap used at the end and how much it grew, and the highest memory pressure. With `also`: the most of the processes it named running in one sample (`extra_roots`), and the samples in which the function failed (`extra_roots_failed`), where the tool's figures miss them |
 | `others` | the busiest other process's CPU (`max_cpu_pct`), the share of samples with a busy process (`busy_share`), the busy processes' names (`busy`), and the samples in which the process list couldn't be read (`unread_samples`) |
 | `background` | for each of Apple's heavy background jobs seen: its average share of one core, and its busiest process |
+| `power` | the samples taken on battery (`battery_samples`) and about how long that was (`battery_s`), and the samples in which the power source couldn't be read (`unread_samples`) |
 | `energy` | `run` only: the energy the Mac used during the run (`total_wh`), the part above the idle baseline (`over_idle_wh`), and both per unit of work (`per`); "not recorded" without a power reading |
 
 A reading over several samples gives its average (`avg`), its highest value (`max`) and its 95th percentile (`p95`). `total_wh` is the run's mean system power times its length, and `over_idle_wh` uses the mean power above the idle baseline's mean.

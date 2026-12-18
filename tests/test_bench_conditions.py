@@ -535,6 +535,63 @@ def slow(reading):
     return f
 
 
+class PowerDuringTheRun(unittest.TestCase):
+    """A charger pulled for a few minutes mid-run, and plugged back in before the end, must not read as clean
+    (2026-12-18: hayfind's indexer paused on battery and carried on; setup() at the end said AC)."""
+
+    def clean_setup(self):
+        real = b.setup
+        b.setup = lambda: {**real(), "power": "AC", "low_power_mode": False, "energy_mode": "automatic",
+                           "priority": 31, "other_accounts": 0}
+        self.addCleanup(setattr, b, "setup", real)
+
+    @unittest.skipUnless(sys.platform == "darwin", "pmset")
+    def test_every_sample_reads_the_power_source(self):
+        self.assertIn(b.Recorder(interval=0.02)._sample_os()["power"], ("AC", "battery"))
+
+    def test_battery_mid_run_is_not_clean(self):
+        self.clean_setup()
+        r = b.Recorder(interval=0.02, sample=sampler(power="AC"))
+        self.assertTrue(r.wait_until_cool(max_wait=0.1, window=0.05))
+        n = [0]
+
+        def mid_run():  # on battery for a few samples in the middle, AC again at the end
+            n[0] += 1
+            return dict(QUIET, t=time.time(), power="battery" if 3 <= n[0] <= 5 else "AC")
+        r._sample = mid_run
+        with r:
+            time.sleep(0.3)
+        block = r.result()
+        self.assertEqual(b.check(block), [])
+        self.assertEqual(block["setup"]["power"], "AC")
+        self.assertEqual(block["run"]["power"]["battery_samples"], 3)
+        self.assertFalse(block["clean"])
+        self.assertTrue(any(x.startswith("on battery during the run (3 of ") for x in block["not_clean"]),
+                        block["not_clean"])
+        self.assertIn("on battery for about 0 s of the run", b.table(block, "the tool"))
+
+    def test_mains_throughout_stays_clean(self):
+        self.clean_setup()
+        r = b.Recorder(interval=0.02, sample=sampler(power="AC"))
+        r.wait_until_cool(max_wait=0.1, window=0.05)
+        with r:
+            time.sleep(0.1)
+        block = r.result()
+        self.assertTrue(block["clean"], block["not_clean"])
+        self.assertEqual(block["run"]["power"], {"battery_samples": 0, "battery_s": 0, "unread_samples": 0})
+        self.assertIn("on mains power", b.table(block, "the tool"))
+
+    def test_the_gate_waits_on_battery(self):
+        self.assertIn("on battery", b.Recorder._cool([dict(QUIET, power="battery")] * 3, []))
+        self.assertNotIn("on battery", b.Recorder._cool([dict(QUIET, power="AC")] * 3, []))
+
+    def test_samples_without_the_field_count_nothing(self):
+        r = b.Recorder(interval=0.02, sample=sampler())
+        self.assertTrue(r.wait_until_cool(max_wait=0.1, window=0.05))
+        self.assertEqual(r._summary(r.idle, [], 1)["power"], {"battery_samples": 0, "battery_s": 0,
+                                                             "unread_samples": 0})
+
+
 class GateRule(unittest.TestCase):
     """The gate checks the die temperature it has, and its rule says which (and whether it checked the fans)."""
 
