@@ -1,6 +1,6 @@
 # Method
 
-What `bench_conditions.py` checks, how to set a Mac up for a run, and what each field in a `conditions` block means. The numbers here are the ones in the code (`GATE`, `BUSY_CPU`, `BACKGROUND_CPU`, `LOW_PRIORITY`); this page describes version 0.1.7.
+What `bench_conditions.py` checks, how to set a Mac up for a run, and what each field in a `conditions` block means. The numbers here are the ones in the code (`GATE`, `BUSY_CPU`, `BACKGROUND_CPU`, `LOW_PRIORITY`); this page describes version 0.1.8.
 
 ## A clean run
 
@@ -12,7 +12,7 @@ A run is clean when all of these hold:
 4. The run had a scheduling priority above 20. A job launchd starts without a `ProcessType` runs at 20, and there macOS keeps multi-threaded work on the smaller cores, so a parallel workload runs slower than it does from Terminal (priority 31).
 5. No other account was logged in when the run ended, at the Mac or in a terminal.
 6. The process list could be read in every sample. Inside a sandbox (`sandbox-exec`, even a profile that only denies the network), macOS won't start `/bin/ps`, so nothing below could be checked; `wrap`, `gate` and `background` then refuse to start.
-7. No other process was busy, at 20 % of one core or more, in more than 10 % of the samples.
+7. Other processes weren't busy in more than 10 % of the samples. A sample is busy when every process other than the tool and the recorder together use more than 8 % of the Mac's CPU, the most the whole Mac may use when it counts as idle (below). In cores that scales with the Mac: 1.44 of 18, 0.64 of 8. So the background work of an idle Mac never counts, and neither does one daemon's short burst; sustained work beside the tool does. Up to 0.1.7 a sample was busy when any single other process used 20 % of one core, which an idle 18-core Mac reached in about 10 % of its samples.
 8. None of Apple's heavy background jobs (below) averaged 10 % of a core or more over the run.
 
 A run that isn't clean still gets its block, with `clean` false and each reason in `not_clean`. Timings, energy and memory figures should be published only from clean runs.
@@ -24,7 +24,7 @@ Before the run, the recorder watches the Mac in windows of 180 seconds until one
 - The chip's temperature is at most 45 °C. With a reader that gives the hottest sensor (`die_max_c`), that is what is checked; with one that gives only an average (`die_avg_c`), the average is checked, and the rule recorded with the result says so. Without a reader the temperature isn't checked, and the rule says that too.
 - The fans run at 1500 rpm or less, when the reader gives a fan speed.
 - Thermal pressure is nominal.
-- The whole Mac uses 8 % of its CPU or less in every sample.
+- The whole Mac uses 8 % of its CPU or less in at least 95 % of the samples. A daemon working for a few seconds (Spotlight, a job launchd starts) doesn't hold the start back; work that lasts does. The temperature, fan, pressure and load checks still hold in every sample, so a burst that warms the chip still counts. Up to 0.1.7 it had to hold in every sample.
 - The 1- and 5-minute load averages stay under the number of CPU cores divided by 4.5, or under 2.5 when that is higher (4.0 on an 18-core Mac). macOS counts threads waiting on the disk in the load average, so a fixed limit is too low for a Mac with many cores.
 - Each of Apple's heavy background jobs uses less than 10 % of one core, on average over the window.
 - The process list can be read in every sample.
@@ -128,7 +128,7 @@ The ambient reader (`--ambient`) prints a JSON object with any of `room`, `temp_
 | `die_max_c`, `die_avg_c`, `ssd_max_c`, `fan_rpm`, `system_w` | the sensor reader's readings |
 | `thermal_pressure` | the highest level, and the seconds spent above nominal |
 | `memory` | the peak resident memory of the recorder's process tree (`tool_peak_rss_gb`: with `wrap`, your command and everything it starts; in Python, also every process `also` names and what each one starts), the least free memory, swap used at the end and how much it grew, and the highest memory pressure. With `also`: the most of the processes it named running in one sample (`extra_roots`), and the samples in which the function failed (`extra_roots_failed`), where the tool's figures miss them |
-| `others` | the busiest other process's CPU (`max_cpu_pct`), the share of samples with a busy process (`busy_share`), the busy processes' names (`busy`), and the samples in which the process list couldn't be read (`unread_samples`) |
+| `others` | the busiest other process's CPU (`max_cpu_pct`), the share of the Mac's CPU all other processes used together (`total_pct`), the share of samples in which that was busy (`busy_share`), the rule as applied on this Mac (`rule`), the names of other processes that used 20 % of one core or more in a sample, which explain a busy run but don't make one on their own (`busy`; a busy interpreter such as Python, node or a shell is named with the file name of the script it runs, as `Python (build.py)`, read from the process's own arguments, so the record says what ran; a published block holds only their count), and the samples in which the process list couldn't be read (`unread_samples`) |
 | `background` | for each of Apple's heavy background jobs seen: its average share of one core, and its busiest process |
 | `power` | the samples taken on battery (`battery_samples`) and about how long that was (`battery_s`), and the samples in which the power source couldn't be read (`unread_samples`) |
 | `energy` | `run` only: the energy the Mac used during the run (`total_wh`), the part above the idle baseline (`over_idle_wh`), and both per unit of work (`per`); "not recorded" without a power reading |

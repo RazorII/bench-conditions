@@ -19,7 +19,7 @@ import bench_conditions as b  # noqa: E402
 USERS, LINUX_HOME = "/" + "Users/", "/" + "home/"
 
 QUIET = {"cpu_pct": 3.0, "gpu_pct": 0.0, "load1": 1.0, "load5": 1.2, "pressure": 0, "tool_rss_gb": 0.1,
-         "free_gb": 9.0, "swap_used_gb": 1.0, "mem_pressure": 1, "others_max_cpu": 0.0, "busy": []}
+         "free_gb": 9.0, "swap_used_gb": 1.0, "mem_pressure": 1, "others_max_cpu": 0.0, "others_pct": 1.0, "busy": []}
 
 
 def sampler(**over):
@@ -148,10 +148,10 @@ class RecorderRuns(unittest.TestCase):
         self.assertIn("load at or above %g" % b.load_limit(), r.gate["why_not"])
 
     def test_busy_machine_named(self):
-        busy = sampler(others_max_cpu=95.0, busy=["backupd 95%"], cpu_pct=40.0)
+        busy = sampler(others_max_cpu=95.0, others_pct=40.0, busy=["backupd 95%"], cpu_pct=40.0)
         r = self.rec(sample=busy)
         self.assertFalse(r.wait_until_cool(max_wait=0.1, window=0.05))
-        self.assertIn("CPU above 8 %", r.gate["why_not"])
+        self.assertTrue(any(x.startswith("CPU above 8 % in") for x in r.gate["why_not"]), r.gate["why_not"])
         with r:
             time.sleep(0.1)
         block = r.result()
@@ -860,6 +860,106 @@ class Publishing(unittest.TestCase):
                 json.dump({"metrics": {}}, f)
             with redirect_stderr(io.StringIO()):
                 self.assertEqual(b.main(["public", path]), 2)
+
+
+class Interpreters(unittest.TestCase):
+    """A busy Python, node or shell is named with its script's file name in the private block, never in a public one."""
+
+    def test_script_name(self):
+        for args, want in ((["python3", "-I", "-B", "/a b/c d/build.py", "--flag"], "build.py"),
+                           (["Python", "-m", "pkg.mod", "x"], "-m pkg.mod"),
+                           (["python3", "-W", "ignore", "s.py"], "s.py"),
+                           (["zsh", "-c", "sleep 1"], "-c"),
+                           (["node", "-e", "1"], "-e"),
+                           (["node", "/srv/app/"], "app"),
+                           (["python3"], None), ([], None), (None, None)):
+            self.assertEqual(b.script_name(args), want, args)
+
+    def test_a_busy_interpreter_is_named_with_its_script(self):
+        rows = TOOL_PS + [(800, 1, 1024, 60.0, "Python"), (801, 1, 1024, 50.0, "zsh"), (802, 1, 1024, 40.0, "Python")]
+        argv = {800: ["Python", "/x y/hook.py"], 801: ["zsh", "-c", "loop"], 802: None}
+        rss, busy = b.processes(500, rows, also=(600,), argv=argv.get)
+        self.assertEqual([n for _, n in busy], ["Python (hook.py)", "zsh (-c)", "Python", "someapp"])
+
+    def test_the_kernel_keeps_an_argument_with_spaces_whole(self):
+        import subprocess
+        p = subprocess.Popen(["/bin/sh", "-c", "sleep 5; :", "a b/c d.py"])   # ; keeps sh from exec'ing sleep
+        try:
+            time.sleep(0.2)
+            self.assertEqual(b.argv_of(p.pid), ["/bin/sh", "-c", "sleep 5; :", "a b/c d.py"])
+        finally:
+            p.kill()
+            p.wait()
+        self.assertIsNone(b.argv_of(p.pid))                    # ended
+        self.assertIn("python", b.argv_of(os.getpid())[0].lower())
+
+    def test_a_public_block_never_shows_a_script(self):
+        r = b.Recorder(interval=0.02, sample=sampler(others_max_cpu=50.0, busy=["Python (private_tool.py) 50%"]))
+        r.baseline(0.05)
+        with r:
+            time.sleep(0.05)
+        block = r.result()
+        self.assertEqual(block["run"]["others"]["busy"], ["Python (private_tool.py)"])
+        pub = b.public(block)
+        self.assertNotIn("private_tool", json.dumps(pub))
+        self.assertEqual(pub["run"]["others"]["busy_count"], 1)
+        self.assertEqual(b.check(pub, public=True), [])
+
+
+def window(n, over=None):
+    """n quiet samples; over maps a sample index to the fields that differ there."""
+    return [dict(QUIET, t=float(i), **(over or {}).get(i, {})) for i in range(n)]
+
+
+class IdleBursts(unittest.TestCase):
+    """A few seconds of daemon work neither holds the start back nor spoils a run; sustained load does both."""
+
+    def test_the_gate_lets_a_short_cpu_burst_through(self):
+        # 41 samples, the first ignored (no CPU reading yet): 2 of 40 over 8 % is 5 %, 3 is more
+        ok = window(41, {i: {"cpu_pct": 11.2} for i in (10, 11)})
+        self.assertEqual(b.Recorder._cool(ok, []), [])
+        bad = window(41, {i: {"cpu_pct": 11.2} for i in (10, 11, 12)})
+        self.assertEqual(b.Recorder._cool(bad, []), ["CPU above 8 % in 3 of 40 samples (at most 5 % may be)"])
+
+    def test_a_short_burst_still_fails_on_heat(self):
+        hot = [{"die_max_c": 40.0}, {"die_max_c": 46.0}]
+        self.assertIn("die above 45 °C", b.Recorder._cool(window(41, {10: {"cpu_pct": 30.0}}), hot))
+
+    def test_busy_means_other_processes_together_above_the_idle_limit(self):
+        self.assertTrue(b._busy(dict(QUIET, others_pct=b.OTHERS_PCT + 0.1)))
+        self.assertFalse(b._busy(dict(QUIET, others_pct=b.OTHERS_PCT, busy=["log 82%"])))   # named, not busy
+        self.assertTrue(b._busy({"busy": ["x 30%"]}))                  # a caller's sampler without others_pct
+        self.assertFalse(b._busy({"busy": []}))
+
+    def run_with(self, samples):
+        it = iter(samples)
+        r = b.Recorder(interval=0.01, sample=lambda: dict(next(it, samples[-1]), t=time.time()))
+        r.idle = window(5)
+        with r:
+            time.sleep(0.4)
+        return r.result()
+
+    def test_a_named_process_under_the_limit_leaves_the_run_clean(self):
+        block = self.run_with(window(30, {i: {"others_max_cpu": 82.0, "busy": ["log 82%"]} for i in range(30)}))
+        self.assertEqual(block["run"]["others"]["busy"], ["log"])
+        self.assertEqual(block["run"]["others"]["busy_share"], 0.0)
+        self.assertFalse(any(x.startswith("other processes busy") for x in block["not_clean"]), block["not_clean"])
+        self.assertIn("more than 8 % of the Mac's CPU", block["run"]["others"]["rule"])
+        self.assertEqual(block["run"]["others"]["total_pct"]["max"], 1.0)
+
+    def test_other_processes_together_over_the_limit_spoil_the_run(self):
+        block = self.run_with([dict(QUIET, t=0.0, others_pct=12.0)])
+        self.assertEqual(block["run"]["others"]["busy_share"], 1.0)
+        self.assertTrue(any(x.startswith("other processes busy in 100 % of samples (together above 8 %")
+                            for x in block["not_clean"]), block["not_clean"])
+        self.assertEqual(b.check(b.public(block), public=True), [])
+
+    def test_others_pct_sums_every_other_process_over_the_cores(self):
+        self.assertEqual(b.others_pct(500, TOOL_PS, cores=4), 58.8)          # server 140 + worker 60 + someapp 35
+        self.assertEqual(b.others_pct(500, TOOL_PS, also=(600,), cores=4), 8.8)
+        me = [(os.getpid(), 1, 1024, 90.0, "Python"), (9, 1, 1024, 90.0, "ps")]
+        self.assertEqual(b.others_pct(500, TOOL_PS + me, also=(600,), cores=4), 8.8)   # the recorder and its ps
+        self.assertIsNone(b.others_pct(500, []))
 
 
 if __name__ == "__main__":
