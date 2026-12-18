@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import bench_conditions as b  # noqa: E402
@@ -20,6 +20,19 @@ USERS, LINUX_HOME = "/" + "Users/", "/" + "home/"
 
 QUIET = {"cpu_pct": 3.0, "gpu_pct": 0.0, "load1": 1.0, "load5": 1.2, "pressure": 0, "tool_rss_gb": 0.1,
          "free_gb": 9.0, "swap_used_gb": 1.0, "mem_pressure": 1, "others_max_cpu": 0.0, "others_pct": 1.0, "busy": []}
+
+
+@contextmanager
+def clean_setup():
+    """A clean setup, whatever the machine running the tests is like: CI's runners run at scheduling priority 20,
+    where a run is never clean, so a test that needs a clean run's energy or memory on the page pins this."""
+    real = b.setup
+    b.setup = lambda: {**real(), "power": "AC", "low_power_mode": False, "energy_mode": "automatic",
+                       "priority": 31, "other_accounts": 0}
+    try:
+        yield
+    finally:
+        b.setup = real
 
 
 def sampler(**over):
@@ -90,7 +103,8 @@ class RecorderRuns(unittest.TestCase):
         dur = r.end - r.start
         self.assertAlmostEqual(e["total_wh"], 36.0 * dur / 3600, places=3)
         self.assertAlmostEqual(e["over_idle_wh"], (36.0 - idle_w) * dur / 3600, places=3)
-        self.assertAlmostEqual(e["per"]["audio_hour"]["total_wh"], e["total_wh"] / 0.5, places=3)
+        # per keeps four significant digits of the unrounded total, so it is checked against the energy, not total_wh
+        self.assertAlmostEqual(e["per"]["audio_hour"]["total_wh"] * 0.5, 36.0 * dur / 3600, places=3)
 
     def test_hot_start_is_not_clean(self):
         r = self.rec(read_sensors=sensors(die_max_c=60.0))
@@ -268,7 +282,8 @@ class PageTable(unittest.TestCase):
         r.wait_until_cool(max_wait=1, window=0.1)
         with r:
             time.sleep(0.1)
-        t = b.table(r.result(work={"pages": 4}), "pdfintake", ("pages", 100, "100 pages"))
+        with clean_setup():
+            t = b.table(r.result(work={"pages": 4}), "pdfintake", ("pages", 100, "100 pages"))
         self.assertIn("| Sensors | test sensors |", t)
         self.assertIn("Wh per 100 pages", t)
 
@@ -282,7 +297,8 @@ class PageTable(unittest.TestCase):
         r.wait_until_cool(max_wait=1, window=0.1)
         with r:
             time.sleep(0.2)
-        block = r.result(work={"documents": 5183})
+        with clean_setup():
+            block = r.result(work={"documents": 5183})
         per = block["run"]["energy"]["per"]["documents"]["total_wh"]
         self.assertGreater(per, 0)
         self.assertAlmostEqual(per * 5183, block["run"]["energy"]["total_wh"], delta=0.001)
