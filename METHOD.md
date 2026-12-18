@@ -1,6 +1,6 @@
 # Method
 
-What `bench_conditions.py` checks, how to set a Mac up for a run, and what each field in a `conditions` block means. The numbers here are the ones in the code (`GATE`, `BUSY_CPU`, `BACKGROUND_CPU`, `LOW_PRIORITY`); this page describes version 0.1.8.
+What `bench_conditions.py` checks, how to set a Mac up for a run, and what each field in a `conditions` block means. The numbers here are the ones in the code (`GATE`, `BUSY_CPU`, `BACKGROUND_CPU`, `LOW_PRIORITY`); this page describes version 0.1.9.
 
 ## A clean run
 
@@ -67,14 +67,14 @@ Everything except the sensor reader comes from macOS itself, without root. The r
 | Load average | `os.getloadavg()` |
 | Thermal pressure | `notifyutil -g com.apple.system.thermalpressurelevel` |
 | Memory, swap, memory pressure | `vm_stat`, `sysctl vm.swapusage`, `sysctl kern.memorystatus_vm_pressure_level` |
-| Other processes, background jobs, peak memory | `ps -A` |
+| Other processes, background jobs, the tool's resident memory | `ps -A` |
+| The tool's memory footprint | `proc_pid_rusage` (`ri_phys_footprint`) for each of the tool's processes: the memory Activity Monitor shows, which counts what a process dirtied, compressed or wired, and not the clean pages of files it mapped |
 | Other accounts | `who`: the accounts logged in, other than the one running the recorder (under `sudo`, the account that ran `sudo`). macOS keeps a few background processes running for every account, logged in or not, so a count of accounts with processes would be wrong. |
 | Power, battery, Low Power Mode, Energy Mode | `pmset -g batt`, `pmset -g` |
 | Lid | `ioreg`: `AppleClamshellState` |
 | Scheduling priority | `ps -o pri=` |
 | The machine | `sysctl`, `system_profiler SPHardwareDataType`, `sw_vers`, `ioreg` |
 | Chip temperature, fans, system power | the sensor reader |
-| The room | the ambient reader |
 
 ## Sensor readers
 
@@ -98,8 +98,6 @@ The built-in reader, `bench_conditions.py macmon`, runs `macmon pipe` for 3 seco
 
 Readers don't all read the same sensors, so compare temperatures only between runs whose `sensors.source` is the same. Checked beside a second reader on two Macs, macmon's temperature was within about a degree of that reader's die sensors at idle, but up to 24 °C above their hottest under load, because it follows the CPU cores' own sensors. Its power and fan readings agreed within a few percent.
 
-The ambient reader (`--ambient`) prints a JSON object with any of `room`, `temp_c`, `humidity_pct` and the reading's `time`, or `{}` when it has no current reading. It is read once at the start of the run and once at the end.
-
 ## The block
 
 | Field | What it holds |
@@ -111,13 +109,11 @@ The ambient reader (`--ambient`) prints a JSON object with any of `room`, `temp_
 | `start` | `time`: when the run started, with its UTC offset; `gate`: the cool-and-idle check (`rule`, `met`, `waited_s`, `why_not`), or null without one |
 | `idle_before` | the idle baseline, in the same shape as `run` |
 | `run` | the run itself, below |
-| `ambient` | the room at the start and at the end, or "not recorded" |
 | `sensors` | `source`: which reader it was; `failed_reads`; `last_failure`: the last error, if any |
 | `work` | the amounts of work you gave (`--work`) |
 | `clean`, `not_clean` | whether the run was clean, and each reason it wasn't |
 | `command_rc` | the command's exit code (`wrap` only) |
 | `extra` | anything you passed to `result(extra=...)` |
-| `ambient_failure` | the ambient reader's last error, if any |
 
 `run` and `idle_before` hold:
 
@@ -127,13 +123,13 @@ The ambient reader (`--ambient`) prints a JSON object with any of `room`, `temp_
 | `cpu_pct`, `gpu_pct`, `load` | use of the whole Mac and the 1-minute load average |
 | `die_max_c`, `die_avg_c`, `ssd_max_c`, `fan_rpm`, `system_w` | the sensor reader's readings |
 | `thermal_pressure` | the highest level, and the seconds spent above nominal |
-| `memory` | the peak resident memory of the recorder's process tree (`tool_peak_rss_gb`: with `wrap`, your command and everything it starts; in Python, also every process `also` names and what each one starts), the least free memory, swap used at the end and how much it grew, and the highest memory pressure. With `also`: the most of the processes it named running in one sample (`extra_roots`), and the samples in which the function failed (`extra_roots_failed`), where the tool's figures miss them |
+| `memory` | the peak memory footprint of the recorder's process tree, as Activity Monitor counts it (`tool_peak_footprint_gb`, in GiB), and its peak resident memory (`tool_peak_rss_gb`, in GiB, which also counts the files the tool mapped, such as a model's weights) (both: with `wrap`, your command and everything it starts; in Python, also every process `also` names and what each one starts), the least free memory, swap used at the end and how much it grew, and the highest memory pressure. With `also`: the most of the processes it named running in one sample (`extra_roots`), and the samples in which the function failed (`extra_roots_failed`), where the tool's figures miss them |
 | `others` | the busiest other process's CPU (`max_cpu_pct`), the share of the Mac's CPU all other processes used together (`total_pct`), the share of samples in which that was busy (`busy_share`), the rule as applied on this Mac (`rule`), the names of other processes that used 20 % of one core or more in a sample, which explain a busy run but don't make one on their own (`busy`; a busy interpreter such as Python, node or a shell is named with the file name of the script it runs, as `Python (build.py)`, read from the process's own arguments, so the record says what ran; a published block holds only their count), and the samples in which the process list couldn't be read (`unread_samples`) |
 | `background` | for each of Apple's heavy background jobs seen: its average share of one core, and its busiest process |
 | `power` | the samples taken on battery (`battery_samples`) and about how long that was (`battery_s`), and the samples in which the power source couldn't be read (`unread_samples`) |
-| `energy` | `run` only: the energy the Mac used during the run (`total_wh`), the part above the idle baseline (`over_idle_wh`), and both per unit of work (`per`); "not recorded" without a power reading |
+| `energy` | `run` only: the energy the Mac used during the run (`total_wh`), the part above the idle baseline (`over_idle_wh`), and both per unit of work (`per`, to four significant digits); "not recorded" without a power reading |
 
-A reading over several samples gives its average (`avg`), its highest value (`max`) and its 95th percentile (`p95`). `total_wh` is the run's mean system power times its length, and `over_idle_wh` uses the mean power above the idle baseline's mean.
+A reading over several samples gives its average (`avg`), its highest value (`max`) and its 95th percentile (`p95`). The page table (`table()`) works out the energy per unit of work from `total_wh` and the block's `work`, so a block from 0.1.8 or before, whose `per` was rounded to three decimals, reads right too. For a run that isn't clean it shows no energy per unit of work and no peak memory. `total_wh` is the run's mean system power times its length, and `over_idle_wh` uses the mean power above the idle baseline's mean.
 
 ## The published form
 
@@ -141,7 +137,8 @@ The block above is for the person who ran the benchmark. A run file that is publ
 
 - `start.time` becomes `start.date`: the date only, with no time of day or UTC offset.
 - `others.busy` becomes `others.busy_count`, a count without names. Apple's background jobs keep their names under `background`.
-- The room keeps its temperature only: no name, humidity or reading time.
-- `sensors.last_failure` and `ambient_failure` are dropped, since an error message can hold a local path.
+- `ambient` and `ambient_failure`, which only a block from 0.1.8 or before holds, are dropped.
+- In a block from 0.1.8 or before, `run.energy.per` is worked out again from `total_wh`, `over_idle_wh` and `work`, since those versions rounded it to three decimals. Its memory figure stays the resident memory those versions recorded.
+- `sensors.last_failure` is dropped, since an error message can hold a local path.
 
 `check --public` refuses a block that still holds any of these, or a home folder path anywhere in its text.

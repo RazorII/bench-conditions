@@ -66,8 +66,7 @@ class RecorderRuns(unittest.TestCase):
         return b.Recorder(interval=0.02, **kw)
 
     def test_clean_run_with_sensors_and_energy(self):
-        r = self.rec(read_sensors=sensors(), sensors_label="test sensors",
-                     read_ambient=lambda: {"room": "Room A", "temp_c": 25.0, "humidity_pct": 50})
+        r = self.rec(read_sensors=sensors(), sensors_label="test sensors")
         r.wait_until_cool(max_wait=1, window=0.1)
         idle_w = 6.0
         r._read_sensors = sensors(system_w=36.0, die_max_c=70.0)
@@ -84,7 +83,7 @@ class RecorderRuns(unittest.TestCase):
         self.assertTrue(block["clean"], block["not_clean"])
         self.assertTrue(block["start"]["gate"]["met"])
         self.assertEqual(block["sensors"]["source"], "test sensors")
-        self.assertEqual(block["ambient"]["start"]["room"], "Room A")
+        self.assertNotIn("ambient", block)                     # 0.1.9 doesn't read the room at all
         self.assertEqual(block["run"]["die_max_c"]["max"], 70.0)
         self.assertEqual(block["idle_before"]["die_max_c"]["max"], 42.0)
         e = block["run"]["energy"]
@@ -242,13 +241,13 @@ class PageTable(unittest.TestCase):
         self.assertEqual(rows["Setup"], "on mains power, Energy Mode automatic, lid open, nice 0, "
                                         "scheduling priority 31")
         self.assertEqual(rows["Started cool and idle"], "yes, after waiting 300 s")
-        self.assertEqual(rows["The room"], "25 °C at the start, 25.5 °C at the end")   # never the room's name
+        self.assertNotIn("The room", rows)                      # the room stays local, even its temperature
         self.assertEqual(rows["Chip temperature"], "60 °C on average, 80 at most")
         self.assertEqual(rows["Fans"], "2000 rpm on average, 3000 at most")
-        self.assertEqual(rows["System power"], "30 W on average, 50 at most; 5.0 Wh per hour of audio")
-        self.assertEqual(rows["audiointake's peak memory"], "4 GB")
+        self.assertEqual(rows["System power"], "30 W on average, 50 at most; 5 Wh per hour of audio")
+        self.assertEqual(rows["audiointake's peak memory"], "4 GiB resident (RSS, which also counts the files it mapped)")
         self.assertEqual(rows["Sensors"], "test sensors")
-        self.assertNotIn("Not clean, so its timings aren't published", rows)
+        self.assertNotIn("Not clean, so its timings, energy and memory aren't published", rows)
 
     def test_gaps_say_not_recorded_and_reasons_are_listed(self):
         block = dict(BLOCK, run={"die_max_c": "not recorded", "fan_rpm": "not recorded", "system_w": "not recorded",
@@ -256,13 +255,13 @@ class PageTable(unittest.TestCase):
                      ambient="not recorded", start={"gate": None}, clean=False,
                      not_clean=["didn't start cool and idle", "not on mains power"])
         t = b.table({"metrics": {}, "conditions": block}, "pdfintake", ("pages", 100, "100 pages"))
-        self.assertIn("| The room | not recorded |", t)
+        self.assertNotIn("The room", t)
         self.assertIn("| Chip temperature | not recorded |", t)
         self.assertIn("| System power | not recorded |", t)
         self.assertIn("| pdfintake's peak memory | not recorded |", t)
         self.assertIn("| Started cool and idle | not checked |", t)
-        self.assertTrue(t.endswith("| Not clean, so its timings aren't published | didn't start cool and idle; "
-                                   "not on mains power |"))
+        self.assertTrue(t.endswith("| Not clean, so its timings, energy and memory aren't published | didn't start "
+                                   "cool and idle; not on mains power |"))
 
     def test_a_real_block_renders(self):
         r = b.Recorder(interval=0.02, sample=sampler(), read_sensors=sensors(), sensors_label="test sensors")
@@ -274,8 +273,40 @@ class PageTable(unittest.TestCase):
         self.assertIn("Wh per 100 pages", t)
 
     def test_a_name_ending_in_s_takes_an_apostrophe_alone(self):
-        self.assertIn("| Minutes' peak memory | 4 GB |", b.table(BLOCK, "Minutes"))
-        self.assertIn("| hayfind's peak memory | 4 GB |", b.table(BLOCK, "hayfind"))
+        self.assertIn("| Minutes' peak memory | 4 GiB resident", b.table(BLOCK, "Minutes"))
+        self.assertIn("| hayfind's peak memory | 4 GiB resident", b.table(BLOCK, "hayfind"))
+
+    def test_energy_per_unit_keeps_its_precision(self):
+        # hayfind's sf2, 2026-12-18: 2.501 Wh over 5,183 documents rendered "0.0 Wh per 1,000 documents" under 0.1.8
+        r = b.Recorder(interval=0.02, sample=sampler(), read_sensors=sensors(system_w=9.0), sensors_label="t")
+        r.wait_until_cool(max_wait=1, window=0.1)
+        with r:
+            time.sleep(0.2)
+        block = r.result(work={"documents": 5183})
+        per = block["run"]["energy"]["per"]["documents"]["total_wh"]
+        self.assertGreater(per, 0)
+        self.assertAlmostEqual(per * 5183, block["run"]["energy"]["total_wh"], delta=0.001)
+        self.assertIn("Wh per 1,000 documents", b.table(block, "hayfind", ("documents", 1000, "1,000 documents")))
+
+    def test_a_block_from_before_reads_right_from_its_total(self):
+        # hayfind's sf2 record, 2026-12-18, as 0.1.8 wrote it: total 2.501 Wh, per document rounded to 0.0
+        old = dict(BLOCK, work={"documents": 5183},
+                   run=dict(BLOCK["run"], energy={"total_wh": 2.501, "over_idle_wh": 1.0,
+                                                  "per": {"documents": {"total_wh": 0.0}}}))
+        t = b.table(old, "hayfind", ("documents", 1000, "1,000 documents"))
+        self.assertIn("; 0.483 Wh per 1,000 documents |", t)
+
+    def test_a_run_that_isnt_clean_shows_no_energy_or_memory(self):
+        bad = dict(BLOCK, clean=False, not_clean=["Photos analysis ran during the run"])
+        rows = {k.strip(): v.strip() for k, v in (l.strip("|").split(" | ", 1)
+                                                  for l in b.table(bad, "hayfind", ("audio_hour", 1, "hour")).splitlines()[2:])}
+        self.assertEqual(rows["System power"], "30 W on average, 50 at most")
+        self.assertEqual(rows["hayfind's peak memory"], "not published: the run wasn't clean")
+
+    def test_the_footprint_is_shown_when_recorded(self):
+        fp = dict(BLOCK, run=dict(BLOCK["run"], memory={"tool_peak_rss_gb": 4.0, "tool_peak_footprint_gb": 1.02}))
+        self.assertIn("| hayfind's peak memory | 1.02 GiB (memory footprint, as Activity Monitor counts it) |",
+                      b.table(fp, "hayfind"))
 
 
 class CommandLine(unittest.TestCase):
@@ -299,20 +330,30 @@ class CommandLine(unittest.TestCase):
             bad = os.path.join(d, "a folder", "reader.py")
             os.makedirs(os.path.dirname(bad))
             with open(bad, "w") as f:
-                f.write('import json; print(json.dumps({"room": "Room A", "temp_c": 25}))')
+                f.write('import json; print(json.dumps({"die_max_c": 40.0, "system_w": 5.0}))')
             out = os.path.join(d, "c.json")
             err = io.StringIO()
             with redirect_stderr(err):
-                rc = b.main(["wrap", "--out", out, "--idle", "0", "--ambient", f"{sys.executable} {bad}", "--", "true"])
+                rc = b.main(["wrap", "--out", out, "--idle", "0", "--sensors", f"{sys.executable} {bad}", "--", "true"])
             self.assertEqual(rc, 2)
-            self.assertIn("ambient:", err.getvalue())
+            self.assertIn("sensors:", err.getvalue())
             self.assertFalse(os.path.exists(out))
             rc = b.main(["wrap", "--out", out, "--idle", "0", "--interval", "0.1",
-                         "--ambient", f"{sys.executable} '{bad}'", "--", "true"])
+                         "--sensors", f"{sys.executable} '{bad}'", "--", "true"])
             with open(out) as f:
                 block = json.load(f)
             self.assertEqual(rc, 0)
-            self.assertEqual(block["ambient"]["start"], {"room": "Room A", "temp_c": 25})
+            self.assertEqual(block["sensors"]["failed_reads"], 0)
+            self.assertNotIn("ambient", block)
+
+    def test_the_room_reader_is_gone(self):
+        # Since 0.1.9 the recorder doesn't read the room, so a block can never carry its temperature
+        with tempfile.TemporaryDirectory() as d, redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as e:
+                b.main(["wrap", "--out", os.path.join(d, "c.json"), "--ambient", "true", "--", "true"])
+            self.assertEqual(e.exception.code, 2)
+        with self.assertRaises(TypeError):
+            b.Recorder(ambient="true")
 
     def test_failed_reads_are_counted(self):
         r = b.Recorder(interval=0.05, sample=sampler(), sensors="/nonexistent/reader")
@@ -768,17 +809,18 @@ class OtherAccounts(unittest.TestCase):
 
 
 class Publishing(unittest.TestCase):
-    """A published run file shows the date only, a count of busy processes, the room as a temperature."""
+    """A published run file shows the date only, a count of busy processes, and nothing of the room (which only a
+    block from 0.1.8 or before can hold)."""
 
     def recorded(self):
-        r = b.Recorder(interval=0.02, sample=sampler(others_max_cpu=50.0, busy=["someapp 50%", "otherapp 30%"]),
-                       read_ambient=lambda: {"room": "Room A", "temp_c": 25.0, "humidity_pct": 50,
-                                             "time": "2000-01-01T00:00:00"})
+        r = b.Recorder(interval=0.02, sample=sampler(others_max_cpu=50.0, busy=["someapp 50%", "otherapp 30%"]))
         r.baseline(0.05)
         with r:
             time.sleep(0.05)
         block = r.result()
         block["sensors"]["last_failure"] = "'%ssomeone/reader' exited 1: no such file" % USERS
+        # what 0.1.8 and before wrote when given a room reader
+        block["ambient"] = {"start": {"room": "Room A", "temp_c": 25.0, "humidity_pct": 50}, "end": {"temp_c": 25.0}}
         block["ambient_failure"] = "'%ssomeone/room' printed no JSON object" % LINUX_HOME
         return block
 
@@ -788,7 +830,7 @@ class Publishing(unittest.TestCase):
         self.assertRegex(b.VERSION, r"^\d+\.\d+\.\d+$")
         self.assertEqual(b.check(block), [])
         found = [x.split(":")[0] for x in b.private_fields(block)]
-        for want in ("start.time", "run.others.busy", "idle_before.others.busy", "ambient.start", "ambient.end",
+        for want in ("start.time", "run.others.busy", "idle_before.others.busy", "ambient",
                      "ambient_failure", "sensors.last_failure"):
             self.assertIn(want, found)
         self.assertTrue(b.check(block, public=True))
@@ -801,7 +843,7 @@ class Publishing(unittest.TestCase):
         self.assertEqual(pub["run"]["others"]["busy_count"], 2)
         self.assertNotIn("busy", pub["run"]["others"])
         self.assertEqual(pub["run"]["others"]["busy_share"], block["run"]["others"]["busy_share"])
-        self.assertEqual(pub["ambient"], {"start": {"temp_c": 25.0}, "end": {"temp_c": 25.0}})
+        self.assertNotIn("ambient", pub)                         # a room reading is never published
         self.assertNotIn("ambient_failure", pub)
         self.assertNotIn("last_failure", pub["sensors"])
         self.assertEqual(pub["published"], "reduced")
@@ -809,10 +851,29 @@ class Publishing(unittest.TestCase):
         self.assertEqual(b.public(pub), pub)                      # idempotent
         self.assertIn("time", block["start"])                     # the input is left as it was
         self.assertNotIn("Room A", b.table(pub, "pdfintake"))
+        self.assertNotIn("25 °C", b.table(block, "pdfintake"))   # nor the private block's temperature
 
-    def test_an_ambient_without_a_temperature_becomes_not_recorded(self):
-        block = dict(self.recorded(), ambient={"start": {"room": "Room A"}, "end": None})
-        self.assertEqual(b.public(block)["ambient"], b.NOT_RECORDED)
+    def test_an_old_blocks_energy_per_unit_is_worked_out_again(self):
+        # hayfind's sf2 record as 0.1.8 wrote it: 2.501 Wh over 5,183 documents, per document rounded to 0.0
+        old = dict(self.recorded(), recorder_version="0.1.8", work={"documents": 5183})
+        old["run"]["energy"] = {"total_wh": 2.501, "over_idle_wh": 1.2, "per": {"documents": {"total_wh": 0.0,
+                                                                                             "over_idle_wh": 0.0}}}
+        per = b.public(old)["run"]["energy"]["per"]["documents"]
+        self.assertEqual(per, {"total_wh": 0.0004825, "over_idle_wh": 0.0002315})
+        self.assertEqual(b.public(b.public(old)), b.public(old))
+        self.assertEqual(old["run"]["energy"]["per"]["documents"]["total_wh"], 0.0)   # the input is left as it was
+        new = dict(old, recorder_version=b.VERSION)
+        self.assertEqual(b.public(new)["run"]["energy"]["per"]["documents"]["total_wh"], 0.0)  # 0.1.9's own: kept
+
+    def test_the_room_is_dropped_in_every_form(self):
+        for amb in ({"start": {"room": "Room A"}, "end": None}, {"start": {"temp_c": 25.0}, "end": {}}, b.NOT_RECORDED):
+            self.assertNotIn("ambient", b.public(dict(self.recorded(), ambient=amb)))
+
+    def test_check_public_refuses_any_room_reading(self):
+        pub = b.public(self.recorded())
+        for amb in ({"start": {"temp_c": 25.0}}, b.NOT_RECORDED):
+            found = b.check(dict(pub, ambient=amb), public=True)
+            self.assertEqual([x.split(":")[0] for x in found], ["ambient"])
 
     def test_a_home_folder_in_a_label_is_left_for_the_caller(self):
         block = self.recorded()
@@ -906,6 +967,28 @@ class Interpreters(unittest.TestCase):
         self.assertEqual(b.check(pub, public=True), [])
 
 
+class Footprint(unittest.TestCase):
+    """The tool's memory as Activity Monitor counts it, summed over its processes."""
+
+    def test_this_process_reads_and_another_users_doesnt(self):
+        self.assertGreater(b.footprint_gb([os.getpid()]), 0)
+        self.assertIsNone(b._footprint_bytes(1))                    # launchd, root's
+        self.assertIsNone(b.footprint_gb([1]))
+
+    def test_it_sums_what_it_can_read(self):
+        read = {10: 2**30, 11: 2**29, 12: None}.get
+        self.assertEqual(b.footprint_gb([10, 11, 12], read=read), 1.5)
+        self.assertIsNone(b.footprint_gb([12], read=read))
+
+    def test_the_run_keeps_its_peak(self):
+        seq = iter([0.5, 1.25, 0.75])
+        r = b.Recorder(interval=0.01, sample=lambda: dict(QUIET, t=time.time(), tool_footprint_gb=next(seq, 0.75)))
+        r.idle = []
+        with r:
+            time.sleep(0.2)
+        self.assertEqual(r.result()["run"]["memory"]["tool_peak_footprint_gb"], 1.25)
+
+
 def window(n, over=None):
     """n quiet samples; over maps a sample index to the fields that differ there."""
     return [dict(QUIET, t=float(i), **(over or {}).get(i, {})) for i in range(n)]
@@ -960,6 +1043,21 @@ class IdleBursts(unittest.TestCase):
         me = [(os.getpid(), 1, 1024, 90.0, "Python"), (9, 1, 1024, 90.0, "ps")]
         self.assertEqual(b.others_pct(500, TOOL_PS + me, also=(600,), cores=4), 8.8)   # the recorder and its ps
         self.assertIsNone(b.others_pct(500, []))
+
+
+class Source(unittest.TestCase):
+    def test_no_name_is_defined_twice(self):
+        # A second def silently replaces the first: 0.1.9's page formatter once took the sensor parser's name.
+        import ast
+        with open(b.__file__, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        seen, twice = set(), []
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                if node.name in seen:
+                    twice.append(node.name)
+                seen.add(node.name)
+        self.assertEqual(twice, [])
 
 
 if __name__ == "__main__":

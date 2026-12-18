@@ -50,7 +50,7 @@ python3 scripts/bench_conditions.py public run.json           # rewrites the blo
 python3 scripts/bench_conditions.py check --public run.json   # exits 0 when the block can be published
 ```
 
-Both take a block on its own or a run file that holds one under `"conditions"`. `public` keeps the date and drops the time of day and the UTC offset, turns the names of other busy processes into a count, keeps the room's temperature and drops its name and humidity, and drops failure messages, which can hold local paths. Apple's background jobs keep their names. A home folder path in text you passed in yourself, such as `--sensors-label`, is left for you to fix: `public` says where it is and exits 1.
+Both take a block on its own or a run file that holds one under `"conditions"`. `public` keeps the date and drops the time of day and the UTC offset, turns the names of other busy processes into a count, drops failure messages, which can hold local paths. Apple's background jobs keep their names. A home folder path in text you passed in yourself, such as `--sensors-label`, is left for you to fix: `public` says where it is and exits 1.
 
 In Python, `public(block)` returns the reduced copy, `check(block, public=True)` lists what is wrong with it, and `table(block, "your tool")` gives the Markdown table a benchmarks page shows under a run.
 
