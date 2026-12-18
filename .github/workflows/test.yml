@@ -5,6 +5,7 @@ name: test
 #
 # oldest   on /usr/bin/python3, the Python macOS ships (the oldest the script supports)
 # newest   on the newest Python 3 setup-python offers
+# anywhere on Windows, Python 3.9 and the newest: importing the module and reading and drawing a block
 #
 # Actions are pinned to commit SHAs with their tag in a comment, and the token is read-only.
 
@@ -48,3 +49,23 @@ jobs:
         run: |
           python --version
           python -m unittest discover -s tests -v
+
+  # Windows has no pwd and no sensors to read, but a tool's own CI imports the module there to publish and draw
+  # blocks recorded on a Mac. This job runs the tests that cover that part.
+  anywhere:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        python: ["3.9", "3.x"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Reading a block
+        run: |
+          python --version
+          python -m unittest discover -s tests -k Anywhere -v

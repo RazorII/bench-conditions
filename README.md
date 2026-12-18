@@ -6,7 +6,7 @@ It is one file, uses only the standard library and needs no root. [METHOD.md](ME
 
 ## What you need
 
-- A Mac with Apple silicon. The script is made for it.
+- A Mac with Apple silicon to record. The script is made for it. Reading a block (`public()`, `table()`, `check()`) works on any system, Windows included.
 - Python 3.9 or newer. The system Python, `/usr/bin/python3`, works; the Command Line Tools install it (`xcode-select --install`).
 - For the chip's temperature, the fans and system power, a sensor reader (see [Sensor readers](#sensor-readers)). Without one those fields read "not recorded", and the cool-and-idle check uses the other readings.
 
@@ -73,7 +73,7 @@ macmon gives the average of the CPU's sensors and of the GPU's, not the hottest 
 python3 -m unittest discover -s tests
 ```
 
-They use made-up readings, need no sensor reader and change nothing on the Mac. CI runs them on macOS, with the system Python and with the newest Python 3.
+They use made-up readings, need no sensor reader and change nothing on the Mac. CI runs them on macOS, with the system Python and with the newest Python 3, and runs the `Anywhere` tests, which import the module and read and draw a block, on Windows.
 
 ## Licence
 

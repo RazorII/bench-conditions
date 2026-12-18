@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -1074,6 +1075,31 @@ class Source(unittest.TestCase):
                     twice.append(node.name)
                 seen.add(node.name)
         self.assertEqual(twice, [])
+
+
+class Anywhere(unittest.TestCase):
+    """What a tool runs where it only reads and draws a block, Windows included: CI runs this class there."""
+
+    def test_the_module_imports_without_the_unix_only_modules(self):
+        # 0.1.3 to 0.1.9 imported pwd at the top, so a tool's Windows CI couldn't load the module at all
+        code = ("import sys\n"
+                "for m in ('pwd', 'grp', 'fcntl', 'termios', 'resource'):\n"
+                "    sys.modules[m] = None\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "import bench_conditions as b\n"
+                "print(b.other_accounts())\n")
+        out = subprocess.run([sys.executable, "-I", "-c", code, os.path.dirname(os.path.abspath(b.__file__))],
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.strip(), "None")
+
+    def test_a_published_block_is_read_and_drawn(self):
+        pub = b.public(BLOCK)
+        self.assertEqual(b.public(pub), pub)
+        self.assertIsInstance(b.check(pub, public=True), list)
+        t = b.table(pub, "pdfintake", ("pages", 100, "100 pages"))
+        self.assertIn("| The Mac |", t)
+        self.assertIn("pdfintake's peak memory", t)
 
 
 if __name__ == "__main__":
