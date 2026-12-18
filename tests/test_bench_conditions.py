@@ -509,6 +509,28 @@ class Background(unittest.TestCase):
         self.assertTrue(any(x.startswith("Apple Intelligence model work ran during the run (ANECompilerService, 75 %")
                             for x in block["not_clean"]), block["not_clean"])
 
+    def test_maintenance_jobs_that_wait_for_an_idle_mac(self):
+        # launchd's resource-intensive tasks that wait for mains power and an idle user: what an unattended run is
+        self.ps = """  201     1  900 100.2 /usr/libexec/signpost_reporter
+  202     1  700  61.0 /usr/libexec/duetexpertd
+  203     1  600  40.0 /System/Library/PrivateFrameworks/IntelligencePlatformCore.framework/Versions/A/knowledgeconstructiond
+  204     1  300  25.0 /usr/libexec/ValidUpdater
+"""
+        self.assertEqual(b.background(), {"Apple analytics reporting": {"signpost_reporter": 100.2},
+                                          "App suggestions learning": {"duetexpertd": 61.0},
+                                          "Apple Intelligence model work": {"knowledgeconstructiond": 40.0}})
+        r = b.Recorder(interval=0.02, sample=sampler())
+        self.assertTrue(r.wait_until_cool(max_wait=0.1, window=0.05))
+        self.assertIn("Apple analytics reporting", r.gate["rule"])
+        r._sample = sampler(background={"Apple analytics reporting": {"signpost_reporter": 100.0}})
+        with r:
+            time.sleep(0.1)
+        block = r.result()
+        self.assertFalse(block["clean"])
+        self.assertTrue(any(x.startswith("Apple analytics reporting ran during the run (signpost_reporter, 100 %")
+                            for x in block["not_clean"]), block["not_clean"])
+        self.assertEqual(b.public(block)["run"]["background"]["Apple analytics reporting"]["top"], "signpost_reporter")
+
     def test_old_samples_without_the_field_still_pass(self):
         r = b.Recorder(interval=0.02, sample=sampler())
         self.assertTrue(r.wait_until_cool(max_wait=0.1, window=0.05))

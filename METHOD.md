@@ -1,6 +1,6 @@
 # Method
 
-What `bench_conditions.py` checks, how to set a Mac up for a run, and what each field in a `conditions` block means. The numbers here are the ones in the code (`GATE`, `BUSY_CPU`, `BACKGROUND_CPU`, `LOW_PRIORITY`); this page describes version 0.1.6.
+What `bench_conditions.py` checks, how to set a Mac up for a run, and what each field in a `conditions` block means. The numbers here are the ones in the code (`GATE`, `BUSY_CPU`, `BACKGROUND_CPU`, `LOW_PRIORITY`); this page describes version 0.1.7.
 
 ## A clean run
 
@@ -34,13 +34,15 @@ It waits up to the time you give it (`--gate` or `max_wait`, in seconds). The la
 
 ## Apple's heavy background jobs
 
-These run for minutes to hours, above all after a macOS update or a large import. Photos analysis and the model work also use the GPU and the Neural Engine, which a CPU share doesn't count, and on a Mac with many cores one busy process is a few percent of the whole CPU, so the CPU limit alone lets them through. The recorder names them by process:
+These run for minutes to hours, above all after a macOS update or a large import. Photos analysis and the model work also use the GPU and the Neural Engine, which a CPU share doesn't count, and on a Mac with many cores one busy process is a few percent of the whole CPU, so the CPU limit alone lets them through. The list holds every program that launchd starts for a background task Apple marks resource-intensive (`ResourceIntensive` in its launchd file), as macOS 27.3 has them. Many of those tasks wait until the Mac is on mains power and nobody has used it for a while, which is what an unattended run looks like, so one can start after the gate has passed. The gate can't see it coming; the run then isn't clean, and the block names the job. Analytics reporting, for one, is set to repeat every 24 hours, so when it spoils a run, run it again once it has finished. The recorder names them by process:
 
 | Job | Processes |
 |---|---|
 | Spotlight indexing | mds, mds_stores, mdworker, mdworker_shared, mdbulkimport, corespotlightd, hybridsearchd, spotlightknowledged, spotlightknowledged.updater |
 | Photos analysis | mediaanalysisd, photoanalysisd, visualintelligenced, photolibraryd |
-| Apple Intelligence model work | ANECompilerService, TGOnDeviceInferenceProviderService |
+| Apple Intelligence model work | ANECompilerService, TGOnDeviceInferenceProviderService, knowledgeconstructiond, intelligencetasksd |
+| App suggestions learning | duetexpertd |
+| Apple analytics reporting | signpost_reporter |
 
 `bench_conditions.py background` exits 0 when none of them is running.
 
